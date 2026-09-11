@@ -24,6 +24,7 @@ import (
 	"xianyu-go/internal/auth"
 	compositionruntime "xianyu-go/internal/composition/runtime"
 	"xianyu-go/internal/db"
+	"xianyu-go/internal/fulfillmentcore/role"
 	"xianyu-go/internal/logging"
 	"xianyu-go/internal/logsafe"
 	"xianyu-go/internal/netguard"
@@ -52,6 +53,8 @@ type serverOptions struct {
 	adminPassword         string
 	service               bool
 	showVersion           bool
+	// mode 选择 monolith 或履约五角色骨架；空值等同 monolith。
+	mode string
 }
 
 // defaultDBPath 保存默认 SQLite 数据库的相对路径；桌面运行时会根据 dataDir 重定位。
@@ -208,12 +211,24 @@ func parseOptions() serverOptions {
 	flag.StringVar(&opts.adminPassword, "admin-password", "", "初始化/重置 admin 密码；也可用 XIANYU_ADMIN_PASSWORD 环境变量")
 	flag.BoolVar(&opts.service, "service", false, "以 Windows Service 模式运行")
 	flag.BoolVar(&opts.showVersion, "version", false, "显示版本和构建信息后退出")
+	flag.StringVar(&opts.mode, "mode", "", "运行角色：monolith|claim|callback|control|channel|fulfillment；也可用 XIANYU_MODE；默认 monolith")
 	flag.Parse()
+	if strings.TrimSpace(opts.mode) == "" {
+		opts.mode = strings.TrimSpace(os.Getenv("XIANYU_MODE"))
+	}
 	return opts
 }
 
 // runServer 按准备、基础设施、运行时装配和生命周期四个阶段启动服务，并在退出时逆序释放资源。
 func runServer(parent context.Context, opts serverOptions) error {
+	// parsedRole、roleErr 是运行角色解析结果；非 monolith 走 S0 骨架，不启动全量 worker。
+	parsedRole, roleErr := role.Parse(opts.mode)
+	if roleErr != nil {
+		return roleErr
+	}
+	if parsedRole != role.Monolith {
+		return runRoleSkeleton(parent, opts, parsedRole)
+	}
 	// ctx 是本次服务实例的取消上下文；cancel 在所有启动路径结束时释放派生资源。
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()

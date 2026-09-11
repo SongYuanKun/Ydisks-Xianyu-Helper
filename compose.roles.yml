@@ -1,0 +1,53 @@
+# S0 五角色骨架：同一镜像按 -mode 拆分进程；默认 observe-only，外部写双重关闭。
+# 用法：复制 .env.example 为 .env 后执行
+#   docker compose -f compose.roles.yml up -d
+# 注意：生产自动采购/退款/揭示仍为 NO-GO；本文件仅用于骨架与观察验证。
+
+x-app-env: &app-env
+  DATABASE_URL: ${DATABASE_URL:?请在 .env 中配置 DATABASE_URL}
+  XIANYU_DATA_KEY: ${XIANYU_DATA_KEY:?请在 .env 中配置 XIANYU_DATA_KEY}
+  TZ: ${TZ:-Asia/Shanghai}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+
+x-role: &role-base
+  image: ${XIANYU_IMAGE:-ghcr.io/christ9038/ydisks-xianyu-helper:latest}
+  pull_policy: ${XIANYU_PULL_POLICY:-missing}
+  restart: unless-stopped
+  environment: *app-env
+  volumes:
+    - app_data:/app/data
+
+services:
+  claim-api:
+    <<: *role-base
+    command: ["/app/xianyu-server", "-addr", ":59188", "-mode", "claim", "-no-browser"]
+    ports:
+      - "${CLAIM_HTTP_PORT:-59181}:59188"
+
+  callback-api:
+    <<: *role-base
+    command: ["/app/xianyu-server", "-addr", ":59188", "-mode", "callback", "-no-browser"]
+    ports:
+      - "${CALLBACK_HTTP_PORT:-59182}:59188"
+
+  control-api:
+    <<: *role-base
+    command: ["/app/xianyu-server", "-addr", ":59188", "-mode", "control", "-no-browser"]
+    ports:
+      - "${CONTROL_HTTP_PORT:-59183}:59188"
+
+  channel-worker:
+    <<: *role-base
+    command: ["/app/xianyu-server", "-addr", ":59188", "-mode", "channel", "-no-browser"]
+    ports:
+      - "${CHANNEL_HTTP_PORT:-59184}:59188"
+
+  fulfillment-worker:
+    <<: *role-base
+    command: ["/app/xianyu-server", "-addr", ":59188", "-mode", "fulfillment", "-no-browser"]
+    ports:
+      - "${FULFILLMENT_HTTP_PORT:-59185}:59188"
+
+volumes:
+  app_data:
