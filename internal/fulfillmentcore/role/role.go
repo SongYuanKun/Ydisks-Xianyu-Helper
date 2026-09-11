@@ -41,7 +41,7 @@ func Parse(raw string) (Role, error) {
 	}
 }
 
-// Capabilities 描述某角色在 S0 阶段允许暴露的能力开关。
+// Capabilities 描述某角色在 S0/S1 阶段允许暴露的能力开关。
 type Capabilities struct {
 	// ServeHTTP 表示该角色需要监听 HTTP。
 	ServeHTTP bool
@@ -51,9 +51,11 @@ type Capabilities struct {
 	AcceptSupplierCallback bool
 	// ExposeClaimStub 表示该角色暴露领取 stub（S0 仍受写门禁拒绝真实揭示）。
 	ExposeClaimStub bool
+	// ManageContracts 表示该角色可管理经营策略、订单身份与履约计划（W1）。
+	ManageContracts bool
 }
 
-// CapabilitiesOf 返回角色在 S0 安全基线下的能力矩阵。
+// CapabilitiesOf 返回角色在当前安全基线下的能力矩阵。
 func CapabilitiesOf(role Role) Capabilities {
 	switch role {
 	case Claim:
@@ -61,13 +63,13 @@ func CapabilitiesOf(role Role) Capabilities {
 	case Callback:
 		return Capabilities{ServeHTTP: true, ObserveEvents: true, AcceptSupplierCallback: true}
 	case Control:
-		return Capabilities{ServeHTTP: true, ObserveEvents: true}
+		return Capabilities{ServeHTTP: true, ObserveEvents: true, ManageContracts: true}
 	case Channel:
 		return Capabilities{ServeHTTP: true, ObserveEvents: true}
 	case Fulfillment:
-		return Capabilities{ServeHTTP: true, ObserveEvents: true}
+		return Capabilities{ServeHTTP: true, ObserveEvents: true, ManageContracts: true}
 	case Monolith:
-		return Capabilities{ServeHTTP: true, ObserveEvents: true, AcceptSupplierCallback: true, ExposeClaimStub: true}
+		return Capabilities{ServeHTTP: true, ObserveEvents: true, AcceptSupplierCallback: true, ExposeClaimStub: true, ManageContracts: true}
 	default:
 		return Capabilities{}
 	}

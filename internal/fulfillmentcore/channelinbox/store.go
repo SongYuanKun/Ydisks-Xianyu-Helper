@@ -86,10 +86,31 @@ func OpenSQLiteStore(ctx context.Context, path string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("打开履约收件箱失败: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	// err 表示收件箱连通性探测失败。
-	if err := db.PingContext(ctx); err != nil {
+	// pingErr 表示收件箱连通性探测失败。
+	if pingErr := db.PingContext(ctx); pingErr != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("连接履约收件箱失败: %w", err)
+		return nil, fmt.Errorf("连接履约收件箱失败: %w", pingErr)
+	}
+	// err 是当前操作返回的错误。
+	if err := EnsureSchema(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &SQLiteStore{db: db}, nil
+}
+
+// NewSQLStore 使用已打开且具备 schema 的数据库连接构造收件箱。
+func NewSQLStore(db *sql.DB) (*SQLiteStore, error) {
+	if db == nil {
+		return nil, errors.New("收件箱数据库连接不能为空")
+	}
+	return &SQLiteStore{db: db}, nil
+}
+
+// EnsureSchema 创建 observe-only 收件箱表；可被履约核心统一迁移复用。
+func EnsureSchema(ctx context.Context, db *sql.DB) error {
+	if db == nil {
+		return errors.New("数据库连接不能为空")
 	}
 	// schemaSQL 创建唯一约束表，仅服务 observe-only 收件。
 	const schemaSQL = `
@@ -113,10 +134,9 @@ CREATE TABLE IF NOT EXISTS channel_event_inbox (
 );`
 	// err 表示创建收件箱表结构失败。
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("初始化履约收件箱表失败: %w", err)
+		return fmt.Errorf("初始化履约收件箱表失败: %w", err)
 	}
-	return &SQLiteStore{db: db}, nil
+	return nil
 }
 
 // Close 关闭底层数据库连接。

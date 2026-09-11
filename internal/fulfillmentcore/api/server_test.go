@@ -13,6 +13,7 @@ import (
 	"xianyu-go/internal/fulfillmentcore/api"
 	"xianyu-go/internal/fulfillmentcore/channelinbox"
 	"xianyu-go/internal/fulfillmentcore/role"
+	"xianyu-go/internal/fulfillmentcore/w1"
 	"xianyu-go/internal/fulfillmentcore/writegate"
 )
 
@@ -24,13 +25,19 @@ func startTestServer(t *testing.T, roleName role.Role) *api.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// contracts、contractsErr 是 W1 合同服务。
+	contracts, contractsErr := w1.NewService(w1.NewMemoryStore())
+	if contractsErr != nil {
+		t.Fatal(contractsErr)
+	}
 	// server、newErr 是角色 HTTP 服务。
 	server, newErr := api.NewServer(api.Config{
-		Role:   roleName,
-		Addr:   "127.0.0.1:0",
-		Inbox:  inbox,
-		Gate:   writegate.New(),
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Role:      roleName,
+		Addr:      "127.0.0.1:0",
+		Inbox:     inbox,
+		Contracts: contracts,
+		Gate:      writegate.New(),
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if newErr != nil {
 		t.Fatal(newErr)
@@ -125,11 +132,55 @@ func TestClaimRevealForbiddenByWriteGate(t *testing.T) {
 	}
 }
 
+// TestW1HTTPFlowBlocksWithoutPolicyThenSucceeds 验证 W1 HTTP：无策略冲突，激活后可登记并提案。
+func TestW1HTTPFlowBlocksWithoutPolicyThenSucceeds(t *testing.T) {
+	// server 是 control 角色测试服务。
+	server := startTestServer(t, role.Control)
+	// base 是服务根地址。
+	base := "http://" + server.Addr()
+	// proposeResp、proposeErr 是无策略时的提案响应。
+	proposeResp, proposeErr := http.Post(base+"/internal/v1/fulfillment-plans", "application/json", bytes.NewReader([]byte(`{"xianyu_order_id":"o1","internal_sku":"sku","quantity":1,"amount":"1"}`)))
+	if proposeErr != nil {
+		t.Fatal(proposeErr)
+	}
+	defer proposeResp.Body.Close()
+	if proposeResp.StatusCode != http.StatusConflict {
+		t.Fatalf("无策略时期望 409，实际 %d", proposeResp.StatusCode)
+	}
+	// activateResp、activateErr 是激活策略响应。
+	activateResp, activateErr := http.Post(base+"/internal/v1/operating-policies/activate", "application/json", bytes.NewReader([]byte(`{"policy_id":"p-http","daily_order_limit":10}`)))
+	if activateErr != nil {
+		t.Fatal(activateErr)
+	}
+	defer activateResp.Body.Close()
+	if activateResp.StatusCode != http.StatusOK {
+		t.Fatalf("激活策略失败: %d", activateResp.StatusCode)
+	}
+	// orderResp、orderErr 是登记订单响应。
+	orderResp, orderErr := http.Post(base+"/internal/v1/order-identities", "application/json", bytes.NewReader([]byte(`{"xianyu_order_id":"o1","quantity":1,"amount":"1"}`)))
+	if orderErr != nil {
+		t.Fatal(orderErr)
+	}
+	defer orderResp.Body.Close()
+	if orderResp.StatusCode != http.StatusCreated {
+		t.Fatalf("登记订单失败: %d", orderResp.StatusCode)
+	}
+	// planResp、planErr 是提案响应。
+	planResp, planErr := http.Post(base+"/internal/v1/fulfillment-plans", "application/json", bytes.NewReader([]byte(`{"xianyu_order_id":"o1","internal_sku":"sku","quantity":1,"amount":"1"}`)))
+	if planErr != nil {
+		t.Fatal(planErr)
+	}
+	defer planResp.Body.Close()
+	if planResp.StatusCode != http.StatusCreated {
+		t.Fatalf("提案失败: %d", planResp.StatusCode)
+	}
+}
+
 // TestCallbackAcceptedWithoutPurchase 验证回调仅收件且不因门禁打开而采购。
 func TestCallbackAcceptedWithoutPurchase(t *testing.T) {
 	// server 是 callback 角色测试服务。
 	server := startTestServer(t, role.Callback)
-	// gate 无法从外部取出，这里验证回调返回 accepted_untrusted。
+	// resp、err 是回调收件响应。
 	resp, err := http.Post("http://"+server.Addr()+"/callbacks/suppliers/xiaoxiao", "application/json", bytes.NewReader([]byte(`{"order":"1"}`)))
 	if err != nil {
 		t.Fatal(err)

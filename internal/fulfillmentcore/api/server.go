@@ -17,6 +17,7 @@ import (
 
 	"xianyu-go/internal/fulfillmentcore/channelinbox"
 	"xianyu-go/internal/fulfillmentcore/role"
+	"xianyu-go/internal/fulfillmentcore/w1"
 	"xianyu-go/internal/fulfillmentcore/writegate"
 	"xianyu-go/internal/logsafe"
 )
@@ -29,6 +30,8 @@ type Config struct {
 	Addr string
 	// Inbox 是可选的规范化事件收件服务。
 	Inbox *channelinbox.Service
+	// Contracts 是可选的 W1 经营合同服务。
+	Contracts *w1.Service
 	// Gate 是外部写双重门禁。
 	Gate *writegate.Gate
 	// Logger 是结构化日志器。
@@ -58,6 +61,9 @@ func NewServer(cfg Config) (*Server, error) {
 	if capabilities.ObserveEvents && cfg.Inbox == nil {
 		return nil, errors.New("具备观察能力的角色必须提供 channelinbox.Service")
 	}
+	if capabilities.ManageContracts && cfg.Contracts == nil {
+		return nil, errors.New("具备合同管理能力的角色必须提供 w1.Service")
+	}
 	// router 挂载健康检查与角色能力路由。
 	router := chi.NewRouter()
 	// server 是返回对象，闭包内需要引用门禁与收件服务。
@@ -71,6 +77,13 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if capabilities.ExposeClaimStub {
 		router.Post("/claim/{token}/reveal", server.handleClaimReveal)
+	}
+	if capabilities.ManageContracts {
+		router.Post("/internal/v1/operating-policies/activate", server.handleActivatePolicy)
+		router.Post("/internal/v1/operating-policies/stop-new-orders", server.handleStopNewOrders)
+		router.Post("/internal/v1/order-identities", server.handleRegisterOrderIdentity)
+		router.Post("/internal/v1/fulfillment-plans", server.handleProposePlan)
+		router.Post("/internal/v1/fulfillment-plans/approve", server.handleApprovePlan)
 	}
 	server.httpServer = &http.Server{
 		Addr:              cfg.Addr,
