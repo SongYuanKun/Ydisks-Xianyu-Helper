@@ -1,0 +1,46 @@
+# 1Panel 测试编排：observe-only control 角色（无 Chromium、无采购）。
+# 默认加入 1panel-network，端口仅绑定 127.0.0.1。
+networks:
+  1panel-network:
+    external: true
+
+services:
+  control-api:
+    image: ${XIANYU_TEST_IMAGE:-xianyu-fulfillment-test:s1}
+    container_name: xianyu-fulfillment-test-control
+    restart: unless-stopped
+    labels:
+      createdBy: local
+      project: xianyu-fulfillment-test
+      role: control
+      observe_only: "true"
+    environment:
+      TZ: Asia/Shanghai
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      XIANYU_DATA_KEY: ${XIANYU_DATA_KEY:?请设置测试用 XIANYU_DATA_KEY}
+      XIANYU_MODE: control
+    command:
+      - /app/xianyu-server
+      - -addr
+      - :59188
+      - -mode
+      - control
+      - -no-browser
+      - -workdir
+      - /app/data
+    ports:
+      - "${XIANYU_TEST_BIND:-127.0.0.1}:${XIANYU_TEST_PORT:-59190}:59188"
+    volumes:
+      - control_data:/app/data
+    networks:
+      - 1panel-network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:59188/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  control_data:
