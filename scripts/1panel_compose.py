@@ -139,8 +139,16 @@ def cmd_upsert(_: argparse.Namespace) -> None:
             "/api/v2/containers/compose",
             {"name": PROJECT, "from": "edit", "file": file_text, "env": env_text},
         )
-    # final 是最终状态。
-    final = find_project()
+    # final 是最终状态；创建后短时轮询，避免列表尚未刷新。
+    final = None
+    # attempt 是轮询次数。
+    for attempt in range(10):
+        final = find_project()
+        if final:
+            break
+        time.sleep(0.5)
+    if not final:
+        raise SystemExit("编排已提交，但查询列表仍未出现 xianyu-fulfillment-test")
     print(json.dumps(final, ensure_ascii=False, indent=2))
 
 
