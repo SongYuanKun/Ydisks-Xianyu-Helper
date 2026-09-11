@@ -10,7 +10,7 @@ services:
     container_name: xianyu-fulfillment-test-control
     restart: unless-stopped
     labels:
-      createdBy: local
+      createdBy: 1Panel
       project: xianyu-fulfillment-test
       role: control
       observe_only: "true"
