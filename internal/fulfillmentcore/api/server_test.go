@@ -14,6 +14,7 @@ import (
 	"xianyu-go/internal/fulfillmentcore/channelinbox"
 	"xianyu-go/internal/fulfillmentcore/role"
 	"xianyu-go/internal/fulfillmentcore/w1"
+	"xianyu-go/internal/fulfillmentcore/w2"
 	"xianyu-go/internal/fulfillmentcore/writegate"
 )
 
@@ -30,13 +31,21 @@ func startTestServer(t *testing.T, roleName role.Role) *api.Server {
 	if contractsErr != nil {
 		t.Fatal(contractsErr)
 	}
+	// gate 是双重写门禁。
+	gate := writegate.New()
+	// purchases、purchasesErr 是 W2 采购服务。
+	purchases, purchasesErr := w2.NewService(w2.NewMemoryStore(), gate)
+	if purchasesErr != nil {
+		t.Fatal(purchasesErr)
+	}
 	// server、newErr 是角色 HTTP 服务。
 	server, newErr := api.NewServer(api.Config{
 		Role:      roleName,
 		Addr:      "127.0.0.1:0",
 		Inbox:     inbox,
 		Contracts: contracts,
-		Gate:      writegate.New(),
+		Purchases: purchases,
+		Gate:      gate,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if newErr != nil {
@@ -57,6 +66,27 @@ func startTestServer(t *testing.T, roleName role.Role) *api.Server {
 	})
 	go func() { _ = server.Start(ctx) }()
 	return server
+}
+
+// TestRootServesStatusPage 验证根路径返回可打开的状态页而非 404。
+func TestRootServesStatusPage(t *testing.T) {
+	server := startTestServer(t, role.Control)
+	resp, err := http.Get("http://" + server.Addr() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if !bytes.Contains(body, []byte("observe-only")) || !bytes.Contains(body, []byte("/health")) {
+		t.Fatalf("根路径页面内容异常: %s", text)
+	}
 }
 
 // TestHealthExposesDisabledWriteGate 验证健康检查暴露双重关闭状态。
@@ -188,5 +218,70 @@ func TestCallbackAcceptedWithoutPurchase(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("期望 202，实际 %d", resp.StatusCode)
+	}
+}
+
+// TestPurchaseControlHTTPFlow 验证 W2 付款核验与门禁拒绝采购的 HTTP 路径。
+func TestPurchaseControlHTTPFlow(t *testing.T) {
+	// server 是 fulfillment 角色测试服务。
+	server := startTestServer(t, role.Fulfillment)
+	// verifyResp、verifyErr 是付款核验响应。
+	verifyResp, verifyErr := http.Post("http://"+server.Addr()+"/internal/v1/order-facts/verify", "application/json", bytes.NewReader([]byte(`{"xianyu_order_id":"xy-http","source":"order_sync","amount":"5.00","status":"paid"}`)))
+	if verifyErr != nil {
+		t.Fatal(verifyErr)
+	}
+	defer verifyResp.Body.Close()
+	if verifyResp.StatusCode != http.StatusOK {
+		t.Fatalf("核验状态码 %d", verifyResp.StatusCode)
+	}
+	// verifyBody 保存核验 JSON。
+	var verifyBody map[string]any
+	if err := json.NewDecoder(verifyResp.Body).Decode(&verifyBody); err != nil {
+		t.Fatal(err)
+	}
+	// order 是业务订单对象。
+	order := verifyBody["business_order"].(map[string]any)
+	// unitID 是履约单元。
+	unitID := order["unit_id"].(string)
+	// reserveResp、reserveErr 是预留响应。
+	reserveResp, reserveErr := http.Post("http://"+server.Addr()+"/internal/v1/reservations", "application/json", bytes.NewReader([]byte(`{"unit_id":"`+unitID+`","amount":"5.00"}`)))
+	if reserveErr != nil {
+		t.Fatal(reserveErr)
+	}
+	defer reserveResp.Body.Close()
+	if reserveResp.StatusCode != http.StatusOK {
+		t.Fatalf("预留状态码 %d", reserveResp.StatusCode)
+	}
+	// leaseResp、leaseErr 是执行权响应。
+	leaseResp, leaseErr := http.Post("http://"+server.Addr()+"/internal/v1/action-leases", "application/json", bytes.NewReader([]byte(`{"unit_id":"`+unitID+`","holder":"http-worker"}`)))
+	if leaseErr != nil {
+		t.Fatal(leaseErr)
+	}
+	defer leaseResp.Body.Close()
+	if leaseResp.StatusCode != http.StatusCreated {
+		t.Fatalf("执行权状态码 %d", leaseResp.StatusCode)
+	}
+	// leaseBody 保存执行权 JSON。
+	var leaseBody map[string]any
+	if err := json.NewDecoder(leaseResp.Body).Decode(&leaseBody); err != nil {
+		t.Fatal(err)
+	}
+	// leaseID、generation 是 fencing 字段。
+	leaseID := leaseBody["lease_id"].(string)
+	generation := int64(leaseBody["generation"].(float64))
+	// execPayload 是采购执行请求体。
+	execPayload, _ := json.Marshal(map[string]any{
+		"unit_id":    unitID,
+		"lease_id":   leaseID,
+		"generation": generation,
+	})
+	// execResp、execErr 是采购执行响应。
+	execResp, execErr := http.Post("http://"+server.Addr()+"/internal/v1/purchases/execute", "application/json", bytes.NewReader(execPayload))
+	if execErr != nil {
+		t.Fatal(execErr)
+	}
+	defer execResp.Body.Close()
+	if execResp.StatusCode != http.StatusConflict {
+		t.Fatalf("门禁关闭时期望 409，实际 %d", execResp.StatusCode)
 	}
 }

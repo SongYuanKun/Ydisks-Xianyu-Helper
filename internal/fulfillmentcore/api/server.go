@@ -18,6 +18,7 @@ import (
 	"xianyu-go/internal/fulfillmentcore/channelinbox"
 	"xianyu-go/internal/fulfillmentcore/role"
 	"xianyu-go/internal/fulfillmentcore/w1"
+	"xianyu-go/internal/fulfillmentcore/w2"
 	"xianyu-go/internal/fulfillmentcore/writegate"
 	"xianyu-go/internal/logsafe"
 )
@@ -32,6 +33,8 @@ type Config struct {
 	Inbox *channelinbox.Service
 	// Contracts 是可选的 W1 经营合同服务。
 	Contracts *w1.Service
+	// Purchases 是可选的 W2 采购控制服务。
+	Purchases *w2.Service
 	// Gate 是外部写双重门禁。
 	Gate *writegate.Gate
 	// Logger 是结构化日志器。
@@ -64,10 +67,14 @@ func NewServer(cfg Config) (*Server, error) {
 	if capabilities.ManageContracts && cfg.Contracts == nil {
 		return nil, errors.New("具备合同管理能力的角色必须提供 w1.Service")
 	}
+	if capabilities.ManagePurchases && cfg.Purchases == nil {
+		return nil, errors.New("具备采购控制能力的角色必须提供 w2.Service")
+	}
 	// router 挂载健康检查与角色能力路由。
 	router := chi.NewRouter()
 	// server 是返回对象，闭包内需要引用门禁与收件服务。
 	server := &Server{cfg: cfg}
+	router.Get("/", server.handleRoot)
 	router.Get("/health", server.handleHealth)
 	if capabilities.ObserveEvents {
 		router.Post("/internal/v1/channel-events", server.handleIngestEvent)
@@ -84,6 +91,13 @@ func NewServer(cfg Config) (*Server, error) {
 		router.Post("/internal/v1/order-identities", server.handleRegisterOrderIdentity)
 		router.Post("/internal/v1/fulfillment-plans", server.handleProposePlan)
 		router.Post("/internal/v1/fulfillment-plans/approve", server.handleApprovePlan)
+	}
+	if capabilities.ManagePurchases {
+		router.Post("/internal/v1/order-facts/verify", server.handleVerifyOrderFact)
+		router.Post("/internal/v1/reservations", server.handleReserveResource)
+		router.Post("/internal/v1/action-leases", server.handleClaimActionLease)
+		router.Post("/internal/v1/purchases/execute", server.handleExecutePurchase)
+		router.Post("/internal/v1/purchases/verify-original", server.handleVerifyOriginalPurchase)
 	}
 	server.httpServer = &http.Server{
 		Addr:              cfg.Addr,
@@ -149,6 +163,45 @@ func (s *Server) Addr() string {
 		return s.listener.Addr().String()
 	}
 	return s.cfg.Addr
+}
+
+// handleRoot 返回测试部署可打开的状态页（非完整运营前端）。
+func (s *Server) handleRoot(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>闲鱼履约测试 · control</title>
+<style>
+  :root { color-scheme: light; --bg:#f3efe6; --ink:#1c1917; --muted:#57534e; --line:#d6d3d1; --ok:#166534; }
+  body { margin:0; min-height:100vh; font:16px/1.5 "IBM Plex Sans","Segoe UI",sans-serif; color:var(--ink); background:
+    radial-gradient(circle at 12% 18%, #fde68a55, transparent 42%),
+    radial-gradient(circle at 88% 0%, #bbf7d055, transparent 36%),
+    var(--bg); }
+  main { max-width:40rem; margin:0 auto; padding:4.5rem 1.25rem 3rem; }
+  h1 { margin:0 0 .5rem; font:700 2rem/1.15 "Source Serif 4",Georgia,serif; }
+  p { margin:0 0 1rem; color:var(--muted); }
+  .meta { display:grid; gap:.55rem; padding:1rem 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .meta div { display:flex; justify-content:space-between; gap:1rem; }
+  .ok { color:var(--ok); font-weight:600; }
+  a { color:var(--ink); }
+</style>
+</head>
+<body>
+<main>
+  <h1>闲鱼履约测试</h1>
+  <p>当前为 observe-only 的 control 角色入口，不含完整运营前端与自动采购。</p>
+  <div class="meta">
+    <div><span>角色</span><strong>`+string(s.cfg.Role)+`</strong></div>
+    <div><span>模式</span><strong class="ok">observe-only</strong></div>
+    <div><span>探活</span><a href="/health">/health</a></div>
+  </div>
+</main>
+</body>
+</html>`)
 }
 
 // handleHealth 返回角色、观察模式与外部写门禁快照。
@@ -268,11 +321,37 @@ func (s *Server) handleSupplierCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	// eventID 用方法、供应商与原文长度构成稳定弱键，避免把完整正文当主键。
 	eventID := fmt.Sprintf("%s:%s:%d", r.Method, supplier, len(body))
+	// rawRef 是脱敏后的证据引用。
+	rawRef := fmt.Sprintf("supplier=%s;bytes=%d;content-type=%s", supplier, len(body), r.Header.Get("Content-Type"))
+	// w2Seen 是 W2 供应商 inbox 观测次数；0 表示未写入。
+	var w2Seen int64
+	// w2EventID 是 W2 inbox 事件 ID。
+	var w2EventID string
+	if s.cfg.Purchases != nil {
+		// ingested、ingestW2Err 是采购侧 inbox 结果。
+		ingested, ingestW2Err := s.cfg.Purchases.IngestSupplierEvent(r.Context(), supplier, eventID, rawRef)
+		if ingestW2Err != nil {
+			s.cfg.Logger.Error("W2 供应商回调收件失败", "err", logsafe.Error(ingestW2Err))
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "W2 回调收件失败"})
+			return
+		}
+		w2Seen = ingested.SeenCount
+		w2EventID = ingested.EventID
+	}
+	if s.cfg.Inbox == nil {
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status":      "accepted_untrusted",
+			"supplier":    supplier,
+			"w2_event_id": w2EventID,
+			"w2_seen":     w2Seen,
+		})
+		return
+	}
 	// record、ingestErr 是不可信回调的收件结果。
 	record, ingestErr := s.cfg.Inbox.Ingest(r.Context(), channelinbox.Event{
 		EventID: eventID,
 		Source:  channelinbox.SourceSupplierCallback,
-		RawRef:  fmt.Sprintf("supplier=%s;bytes=%d;content-type=%s", supplier, len(body), r.Header.Get("Content-Type")),
+		RawRef:  rawRef,
 	})
 	if ingestErr != nil {
 		s.cfg.Logger.Error("供应商回调收件失败", "err", logsafe.Error(ingestErr))
@@ -284,6 +363,8 @@ func (s *Server) handleSupplierCallback(w http.ResponseWriter, r *http.Request) 
 		"inserted":      record.Inserted,
 		"observe_count": record.ObserveCount,
 		"event_id":      record.Event.EventID,
+		"w2_event_id":   w2EventID,
+		"w2_seen":       w2Seen,
 	})
 }
 

@@ -6,7 +6,7 @@ networks:
 
 services:
   control-api:
-    image: ${XIANYU_TEST_IMAGE:-xianyu-fulfillment-test:s1}
+    image: ${XIANYU_TEST_IMAGE:-xianyu-fulfillment-test:s2}
     container_name: xianyu-fulfillment-test-control
     restart: unless-stopped
     labels:

@@ -12,6 +12,7 @@ import (
 	"xianyu-go/internal/fulfillmentcore/coredb"
 	"xianyu-go/internal/fulfillmentcore/role"
 	"xianyu-go/internal/fulfillmentcore/w1"
+	"xianyu-go/internal/fulfillmentcore/w2"
 	"xianyu-go/internal/fulfillmentcore/writegate"
 	"xianyu-go/internal/logging"
 	"xianyu-go/internal/logsafe"
@@ -72,12 +73,23 @@ func runRoleSkeleton(parent context.Context, opts serverOptions, parsedRole role
 	}
 	// gate 默认双重关闭全部不可逆外部写。
 	gate := writegate.New()
+	// w2Store、w2StoreErr 是 W2 SQL 仓储。
+	w2Store, w2StoreErr := w2.NewSQLStore(core.SQL)
+	if w2StoreErr != nil {
+		return w2StoreErr
+	}
+	// purchases、purchasesErr 是采购控制服务。
+	purchases, purchasesErr := w2.NewService(w2Store, gate)
+	if purchasesErr != nil {
+		return purchasesErr
+	}
 	// server、serverErr 是角色 HTTP 骨架。
 	server, serverErr := fulfillmentapi.NewServer(fulfillmentapi.Config{
 		Role:      parsedRole,
 		Addr:      opts.addr,
 		Inbox:     inbox,
 		Contracts: contracts,
+		Purchases: purchases,
 		Gate:      gate,
 		Logger:    logger,
 	})

@@ -6,7 +6,7 @@
   PANEL_HOST   默认 http://127.0.0.1:11949
   PANEL_ACCESS_TOKEN  1Panel API Key（必填）
 可选：
-  XIANYU_TEST_IMAGE  默认 xianyu-fulfillment-test:s1
+  XIANYU_TEST_IMAGE  默认 xianyu-fulfillment-test:s2
   XIANYU_TEST_PORT   默认 59190
 """
 
@@ -77,7 +77,7 @@ def build_env_text() -> str:
     # data_key 是测试数据密钥。
     data_key = os.environ.get("XIANYU_DATA_KEY") or secrets.token_hex(32)
     # image、port 是镜像与端口。
-    image = os.environ.get("XIANYU_TEST_IMAGE", "xianyu-fulfillment-test:s1")
+    image = os.environ.get("XIANYU_TEST_IMAGE", "xianyu-fulfillment-test:s2")
     port = os.environ.get("XIANYU_TEST_PORT", "59190")
     return "\n".join(
         [
