@@ -3,11 +3,13 @@ package adapter
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	accountapp "xianyu-go/internal/application/account"
 	"xianyu-go/internal/xianyu/cookierefresh"
 	"xianyu-go/internal/xianyu/mtop"
+	"xianyu-go/internal/xianyu/protocol"
 )
 
 // CookieSession 是一次平台请求流程使用的 Cookie 会话实现别名；Server 通过本适配器访问它，避免直接依赖平台包。
@@ -62,6 +64,8 @@ func PersistCookieSessionLocked(
 		}
 		return "", false, false, nil
 	}
+	// Scoped /im 头偶发不含 unb；写回前从旧扁平 Cookie 回填，避免 deviceId 失效。
+	value = preserveUnbCookie(detail.Value, value)
 	// metadata 保存去除旧快照或合并新快照后的凭证元数据。
 	metadata := cookierefresh.MetadataWithoutSnapshot(detail.MetadataJSON)
 	if snapshot != nil {
@@ -76,4 +80,21 @@ func PersistCookieSessionLocked(
 		return value, value != detail.Value, true, persistErr
 	}
 	return value, value != detail.Value, true, nil
+}
+
+// preserveUnbCookie 在非空新 Cookie 缺少 unb 时回填旧值；空串表示明确清空，不回填。
+func preserveUnbCookie(previous, updated string) string {
+	updated = strings.TrimSpace(updated)
+	if updated == "" {
+		return updated
+	}
+	if protocol.TransCookies(updated)["unb"] != "" {
+		return updated
+	}
+	// previousUnb 是旧扁平 Cookie 中的账号标识；缺失时无法回填。
+	previousUnb := protocol.TransCookies(previous)["unb"]
+	if previousUnb == "" {
+		return updated
+	}
+	return updated + "; unb=" + previousUnb
 }

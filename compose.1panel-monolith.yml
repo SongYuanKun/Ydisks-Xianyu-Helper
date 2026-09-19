@@ -1,0 +1,46 @@
+# 1Panel 单体测试：完整运营前端 + Cookie/WS，无 Chromium（扫码风控需后续加浏览器镜像）。
+networks:
+  1panel-network:
+    external: true
+
+services:
+  monolith:
+    image: ${XIANYU_MONOLITH_IMAGE:-xianyu-fulfillment-monolith:test}
+    container_name: xianyu-fulfillment-monolith
+    restart: unless-stopped
+    labels:
+      createdBy: 1Panel
+      project: xianyu-fulfillment-monolith
+      role: monolith
+    environment:
+      TZ: Asia/Shanghai
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      XIANYU_DATA_KEY: ${XIANYU_DATA_KEY:?请设置 XIANYU_DATA_KEY}
+      XIANYU_ADMIN_PASSWORD: ${XIANYU_ADMIN_PASSWORD:?请设置管理员密码}
+      XIANYU_MODE: monolith
+    command:
+      - /app/xianyu-server
+      - -addr
+      - :59188
+      - -mode
+      - monolith
+      - -no-browser
+      - -ensure-admin
+      - -workdir
+      - /app/data
+    ports:
+      - "${XIANYU_MONOLITH_BIND:-127.0.0.1}:${XIANYU_MONOLITH_PORT:-59191}:59188"
+    volumes:
+      - monolith_data:/app/data
+    networks:
+      - 1panel-network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:59188/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+volumes:
+  monolith_data:

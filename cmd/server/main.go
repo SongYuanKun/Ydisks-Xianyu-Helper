@@ -29,6 +29,7 @@ import (
 	"xianyu-go/internal/logsafe"
 	"xianyu-go/internal/netguard"
 	appversion "xianyu-go/internal/version"
+	"xianyu-go/internal/xianyu"
 )
 
 // serverOptions 保存命令行和环境变量解析后的进程启动选项。
@@ -228,6 +229,15 @@ func runServer(parent context.Context, opts serverOptions) error {
 	}
 	if parsedRole != role.Monolith {
 		return runRoleSkeleton(parent, opts, parsedRole)
+	}
+	// -no-browser 时无 Chromium 指纹；为 WS /reg 提供稳定的桌面 Chrome UA，避免 request.ua.empty。
+	if opts.noBrowser && strings.TrimSpace(xianyu.CurrentBrowserFingerprint().UserAgent) == "" {
+		xianyu.SetBrowserFingerprint(xianyu.BrowserFingerprint{
+			UserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+			SecChUA:   `"Chromium";v="138", "Not=A?Brand";v="24", "Google Chrome";v="138"`,
+			Platform:  `"Linux"`,
+			Mobile:    "?0",
+		})
 	}
 	// ctx 是本次服务实例的取消上下文；cancel 在所有启动路径结束时释放派生资源。
 	ctx, cancel := context.WithCancel(parent)

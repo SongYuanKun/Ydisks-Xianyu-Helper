@@ -262,13 +262,22 @@ func (c *credentialCoordinator) adoptTokenResponseCookies(ctx context.Context, c
 		} else {
 			metadata = cookierefresh.MetadataWithoutSnapshot(metadata)
 		}
+		// updatedCookies 是待持久化的 Cookie；非空但缺少 unb 时回填原值，避免下一轮 deviceId 失败。
+		updatedCookies := strings.TrimSpace(res.UpdatedCookies)
+		if updatedCookies != "" && protocol.TransCookies(updatedCookies)["unb"] == "" {
+			// previousUnb 是更新前 Cookie 中的账号标识。
+			previousUnb := protocol.TransCookies(cookieStr)["unb"]
+			if previousUnb != "" {
+				updatedCookies = updatedCookies + "; unb=" + previousUnb
+			}
+		}
 		if // err 用于本次流程后续判断的err
-		err := a.store.Cookies.UpdateRenewalCookie(ctx, a.CookieID, res.UpdatedCookies, metadata, time.Now().Unix()); err != nil {
+		err := a.store.Cookies.UpdateRenewalCookie(ctx, a.CookieID, updatedCookies, metadata, time.Now().Unix()); err != nil {
 			return cookieStr, err
 		}
-		a.replaceCredentialState(res.UpdatedCookies, credentialStateFingerprint(res.UpdatedCookies, metadata))
+		a.replaceCredentialState(updatedCookies, credentialStateFingerprint(updatedCookies, metadata))
 		a.notifyCredentialUpdated(ctx)
-		return res.UpdatedCookies, nil
+		return updatedCookies, nil
 	}
 	if res.UpdatedCookies != cookieStr {
 		a.replaceCookieStr(res.UpdatedCookies)
