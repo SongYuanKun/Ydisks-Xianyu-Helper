@@ -86,6 +86,9 @@ func (m *Manager) TokenCaptchaRecover(ctx context.Context, cookieID, cookieStr, 
 
 // TokenCaptchaRecoverWithEngine 按参考项目顺序执行 Playwright 主引擎，再执行直接 CDP 备用引擎。
 func (m *Manager) TokenCaptchaRecoverWithEngine(ctx context.Context, cookieID, cookieStr, verificationURL string, headless bool, provider TokenCaptchaURLProvider) (string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", fmt.Errorf("token 风控自动验证已取消: %w", err)
+	}
 	primary := m.tokenCaptchaPrimaryFn
 	if primary == nil {
 		primary = m.tokenCaptchaPlaywrightRecover
@@ -94,6 +97,10 @@ func (m *Manager) TokenCaptchaRecoverWithEngine(ctx context.Context, cookieID, c
 	primaryURL := verificationURL
 	var primaryErr error
 	for refreshCount := 0; ; refreshCount++ {
+		if err := ctx.Err(); err != nil {
+			return "", "", fmt.Errorf("token 风控自动验证已取消: %w", err)
+		}
+		// cookies 是本轮主引擎返回的合并 Cookie。
 		var cookies string
 		// The provider may issue another browser token request. Calling it while
 		// the primary engine owns this account's persistent profile deadlocks on
@@ -135,6 +142,9 @@ func (m *Manager) TokenCaptchaRecoverWithEngine(ctx context.Context, cookieID, c
 	}
 	if !drissionFallbackEnabled() {
 		return "", "playwright", tokenCaptchaFailure(primaryErr, primaryURL)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "playwright", tokenCaptchaFailure(fmt.Errorf("token 风控自动验证已取消，跳过备用引擎: %w", err), primaryURL)
 	}
 
 	fallbackURL := verificationURL
@@ -189,7 +199,8 @@ func (m *Manager) tokenCaptchaPlaywrightRecover(ctx context.Context, cookieID, c
 		return "", err
 	}
 	defer release()
-	browserDeadline := time.Now().Add(tokenCaptchaBrowserTTL)
+	// browserDeadline 取浏览器 TTL 与调用方 Context 截止时间的较早者，保证总预算能打断本机拖动。
+	browserDeadline := tokenCaptchaBrowserDeadline(ctx)
 
 	beforeCookies, err := bctx.Cookies()
 	if err != nil {
@@ -211,7 +222,7 @@ func (m *Manager) tokenCaptchaPlaywrightRecover(ctx context.Context, cookieID, c
 	}()
 
 	if time.Now().After(browserDeadline) {
-		return "", fmt.Errorf("token 风控浏览器验证超过 %s", tokenCaptchaBrowserTTL)
+		return "", fmt.Errorf("token 风控浏览器验证超过截止时间")
 	}
 	if _, err := page.Goto(verificationURL, playwright.PageGotoOptions{
 		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
@@ -293,6 +304,19 @@ func drissionFallbackTimeout() time.Duration {
 		value = 25
 	}
 	return time.Duration(value) * time.Second
+}
+
+// tokenCaptchaBrowserDeadline 返回本机主引擎截止时间：取固定 TTL 与 Context 截止时间的较早者。
+func tokenCaptchaBrowserDeadline(ctx context.Context) time.Time {
+	// deadline 是默认浏览器生命周期上限。
+	deadline := time.Now().Add(tokenCaptchaBrowserTTL)
+	if ctx == nil {
+		return deadline
+	}
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		return ctxDeadline
+	}
+	return deadline
 }
 
 func hasFreshX5InCookieString(before, after string) bool {

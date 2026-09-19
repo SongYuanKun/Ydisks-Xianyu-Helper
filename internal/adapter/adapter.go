@@ -86,6 +86,16 @@ type Adapter struct {
 	passwordResultMu sync.Mutex
 	// passwordResults 保存正在执行的协议续期结果，后到调用方可等待同一账号的结果。
 	passwordResults map[string]*passwordRenewalResult
+	// channelObserver 是可选的履约观察桥；系统事件先观察入库，再决定是否转发自动化。
+	channelObserver ChannelEventObserver
+}
+
+// ChannelEventObserver 将系统自动化事件写入履约观察收件箱；实现不得触发采购或发送。
+type ChannelEventObserver interface {
+	// ObserveSystemEvent 持久化规范化观察事件。
+	ObserveSystemEvent(ctx context.Context, task automation.Task) error
+	// SkipAutomation 为 true 时表示 P0 只观察，不进入自动化中心。
+	SkipAutomation() bool
 }
 
 // passwordRenewalResult 是同账号并发续期调用共享的完成信号与最终成功状态。
@@ -202,6 +212,9 @@ func browserManagerOrNil(bm *browser.Manager) browserManager {
 
 // SetAutomation 注入系统事件的自动化中心；该 setter 仅保留给构造环过渡和隔离测试，待生产装配改为构造注入且旧测试清零后删除。
 func (a *Adapter) SetAutomation(c *automation.Center) { a.automation = c }
+
+// SetChannelObserver 注入履约观察桥；生产由组合根在启动前注入，测试可替换。
+func (a *Adapter) SetChannelObserver(observer ChannelEventObserver) { a.channelObserver = observer }
 
 // SetNotifier 注入账号告警通知器；该 setter 仅保留给构造环过渡和隔离测试，待生产装配改为构造注入且旧测试清零后删除。
 func (a *Adapter) SetNotifier(n notifyNotifier) { a.notifier = n }

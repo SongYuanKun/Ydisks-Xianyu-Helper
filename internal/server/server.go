@@ -41,6 +41,8 @@ type Dependencies struct {
 	DatabaseHealth DatabaseHealthPort
 	// Applications 是完整的 transport 应用 Port 快照；缺失时构造必须失败。
 	Applications *ApplicationPorts
+	// FulfillmentObserve 是可选的 P0 履约观察 Port；为空时不挂载观察路由。
+	FulfillmentObserve FulfillmentObservePort
 }
 
 // DatabaseHealthPort 定义健康检查需要的最小数据库连通性能力。
@@ -60,6 +62,8 @@ type Server struct {
 	applications *ApplicationPorts
 	// databaseHealth 提供健康检查所需的数据库探测能力，避免 handler 直接触碰 SQL 连接。
 	databaseHealth DatabaseHealthPort
+	// fulfillmentObserve 是可选 P0 观察 Port。
+	fulfillmentObserve FulfillmentObservePort
 	// backgroundMu 保护 Server 后台任务计数与完成信号，避免关闭等待创建不可取消的等待 goroutine。
 	backgroundMu    sync.Mutex
 	backgroundCount int
@@ -104,15 +108,16 @@ func New(dependencies Dependencies) (*Server, error) {
 		logger = logging.NewLogger(os.Stdout, "text")
 	}
 	return &Server{
-		Auth:           dependencies.Auth,
-		Logger:         logger,
-		WebDir:         dependencies.WebDir,
-		Addr:           dependencies.Addr,
-		applications:   &copiedApplications,
-		databaseHealth: dependencies.DatabaseHealth,
-		loginLimiter:   newLoginFailureLimiter(),
-		taskRegistry:   newTaskRegistry(),
-		backgroundDone: closedSignal(),
+		Auth:               dependencies.Auth,
+		Logger:             logger,
+		WebDir:             dependencies.WebDir,
+		Addr:               dependencies.Addr,
+		applications:       &copiedApplications,
+		databaseHealth:     dependencies.DatabaseHealth,
+		fulfillmentObserve: dependencies.FulfillmentObserve,
+		loginLimiter:       newLoginFailureLimiter(),
+		taskRegistry:       newTaskRegistry(),
+		backgroundDone:     closedSignal(),
 	}, nil
 }
 

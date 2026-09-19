@@ -9,6 +9,7 @@ import (
 // mountHealthAndVersionedRoutes 挂载健康检查及当前阶段的版本化 API 入口。
 func (s *Server) mountHealthAndVersionedRoutes(r chi.Router) {
 	r.Get("/health", s.health)
+	s.mountFulfillmentObserveRoutes(r)
 	s.mountVersionedSession(r)
 	s.mountVersionedAccounts(r)
 	s.mountVersionedOrders(r)

@@ -213,6 +213,43 @@ func TestFallbackConfigurationMatchesReferenceDefaults(t *testing.T) {
 	}
 }
 
+func TestTokenCaptchaBrowserDeadlineHonorsContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	deadline := tokenCaptchaBrowserDeadline(ctx)
+	remaining := time.Until(deadline)
+	if remaining > 3*time.Second || remaining < time.Second {
+		t.Fatalf("deadline remaining=%s want ~3s from context", remaining)
+	}
+	plain := tokenCaptchaBrowserDeadline(context.Background())
+	if time.Until(plain) < 40*time.Second {
+		t.Fatalf("background deadline=%v should use full TTL", plain)
+	}
+}
+
+func TestTokenCaptchaRecoverWithEngineCancelsBeforeFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fallbackCalls := 0
+	m := &Manager{
+		logger: slog.Default(),
+		tokenCaptchaPrimaryFn: func(context.Context, string, string, string, bool, TokenCaptchaURLProvider) (string, error) {
+			cancel()
+			return "", errors.New("primary failed")
+		},
+		tokenCaptchaFallbackFn: func(context.Context, string, string, string, bool, TokenCaptchaURLProvider) (string, error) {
+			fallbackCalls++
+			return "", errors.New("must not run")
+		},
+	}
+	_, _, err := m.TokenCaptchaRecoverWithEngine(ctx, "cid", "unb=1", "https://captcha", true, nil)
+	if err == nil || !strings.Contains(err.Error(), "已取消") {
+		t.Fatalf("err=%v want canceled before fallback", err)
+	}
+	if fallbackCalls != 0 {
+		t.Fatalf("fallbackCalls=%d want 0", fallbackCalls)
+	}
+}
+
 func TestFallbackTracksAreResampledAndBounded(t *testing.T) {
 	for _, points := range []int{30, 60, 90, 150} {
 		tracks := generateFallbackTracks(320, points)

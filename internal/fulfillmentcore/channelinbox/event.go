@@ -56,15 +56,15 @@ type Event struct {
 // Record 是持久化后的收件记录，含审计字段。
 type Record struct {
 	// Event 是规范化事件本体。
-	Event Event
+	Event Event `json:"event"`
 	// Inserted 为 true 表示本次新建；false 表示命中去重。
-	Inserted bool
+	Inserted bool `json:"inserted"`
 	// FirstSeenAt 是该去重键首次入库时间。
-	FirstSeenAt time.Time
+	FirstSeenAt time.Time `json:"first_seen_at"`
 	// LastSeenAt 是该去重键最近一次观测时间。
-	LastSeenAt time.Time
+	LastSeenAt time.Time `json:"last_seen_at"`
 	// ObserveCount 是同一去重键被观测到的累计次数。
-	ObserveCount int64
+	ObserveCount int64 `json:"observe_count"`
 }
 
 // Store 定义收件箱持久化端口；实现必须保证 (event_id, source) 唯一。
@@ -73,6 +73,26 @@ type Store interface {
 	UpsertObserve(ctx context.Context, event Event) (Record, error)
 	// Get 按去重键读取已有记录；不存在时返回 ErrNotFound。
 	Get(ctx context.Context, eventID string, source Source) (Record, error)
+	// ListRecent 按最近观测时间倒序返回记录；limit<=0 时使用默认上限。
+	ListRecent(ctx context.Context, limit int) ([]Record, error)
+	// Count 返回收件箱事件总数。
+	Count(ctx context.Context) (int64, error)
+}
+
+// Count 是 Store.Count 的包级便捷封装。
+func Count(ctx context.Context, store Store) (int64, error) {
+	if store == nil {
+		return 0, errors.New("收件箱 store 不能为空")
+	}
+	return store.Count(ctx)
+}
+
+// ListRecent 是 Store.ListRecent 的包级便捷封装。
+func ListRecent(ctx context.Context, store Store, limit int) ([]Record, error) {
+	if store == nil {
+		return nil, errors.New("收件箱 store 不能为空")
+	}
+	return store.ListRecent(ctx, limit)
 }
 
 // ErrNotFound 表示收件箱中不存在对应去重键。

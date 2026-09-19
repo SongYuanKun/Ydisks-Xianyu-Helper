@@ -64,6 +64,43 @@ func (s *MemoryStore) Get(_ context.Context, eventID string, source Source) (Rec
 	return record, nil
 }
 
+// ListRecent 按 LastSeenAt 倒序返回内存记录。
+func (s *MemoryStore) ListRecent(_ context.Context, limit int) ([]Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = 50
+	}
+	// out 收集全部记录后截断。
+	out := make([]Record, 0, len(s.records))
+	for _, record := range s.records {
+		out = append(out, record)
+	}
+	sortRecordsByLastSeenDesc(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// Count 返回内存收件箱条数。
+func (s *MemoryStore) Count(_ context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return int64(len(s.records)), nil
+}
+
+// sortRecordsByLastSeenDesc 按最近观测时间倒序排序。
+func sortRecordsByLastSeenDesc(records []Record) {
+	for i := 0; i < len(records); i++ {
+		for j := i + 1; j < len(records); j++ {
+			if records[j].LastSeenAt.After(records[i].LastSeenAt) {
+				records[i], records[j] = records[j], records[i]
+			}
+		}
+	}
+}
+
 // dedupeKey 组合来源稳定去重键。
 func dedupeKey(eventID string, source Source) string {
 	return eventID + "\x00" + string(source)
@@ -230,6 +267,62 @@ FROM channel_event_inbox WHERE event_id = ? AND source = ?`, eventID, string(sou
 		LastSeenAt:   parseRequiredTime(lastSeen),
 		ObserveCount: observeCount,
 	}, nil
+}
+
+// ListRecent 按 last_seen_at 倒序返回最近观察事件。
+func (s *SQLiteStore) ListRecent(ctx context.Context, limit int) ([]Record, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	// rows、queryErr 是查询结果。
+	rows, queryErr := s.db.QueryContext(ctx, `
+SELECT event_id, source, account_id, xianyu_order_id, item_id, buyer_id, status, quantity, amount,
+       occurred_at, observed_at, raw_ref, first_seen_at, last_seen_at, observe_count
+FROM channel_event_inbox
+ORDER BY last_seen_at DESC
+LIMIT ?`, limit)
+	if queryErr != nil {
+		return nil, fmt.Errorf("列出渠道事件失败: %w", queryErr)
+	}
+	defer rows.Close()
+	// out 收集扫描结果。
+	out := make([]Record, 0, limit)
+	for rows.Next() {
+		// eventID 等字段保存一行扫描目标。
+		var (
+			eventID, storedSource, accountID, orderID, itemID, buyerID, status, amount, occurred, observed, rawRef, firstSeen, lastSeen string
+			quantity                                                                                                                    int
+			observeCount                                                                                                                int64
+		)
+		if scanErr := rows.Scan(&eventID, &storedSource, &accountID, &orderID, &itemID, &buyerID, &status, &quantity, &amount, &occurred, &observed, &rawRef, &firstSeen, &lastSeen, &observeCount); scanErr != nil {
+			return nil, fmt.Errorf("扫描渠道事件失败: %w", scanErr)
+		}
+		out = append(out, Record{
+			Event: Event{
+				EventID: eventID, Source: Source(storedSource), AccountID: accountID, XianyuOrderID: orderID,
+				ItemID: itemID, BuyerID: buyerID, Status: status, Quantity: quantity, Amount: amount,
+				OccurredAt: parseOptionalTime(occurred), ObservedAt: parseRequiredTime(observed), RawRef: rawRef,
+			},
+			FirstSeenAt: parseRequiredTime(firstSeen), LastSeenAt: parseRequiredTime(lastSeen), ObserveCount: observeCount,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历渠道事件失败: %w", err)
+	}
+	return out, nil
+}
+
+// Count 返回 SQLite 收件箱事件总数。
+func (s *SQLiteStore) Count(ctx context.Context) (int64, error) {
+	// total 是计数结果。
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_event_inbox`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("统计渠道事件失败: %w", err)
+	}
+	return total, nil
 }
 
 // parseOptionalTime 解析可空时间；空串返回零值。

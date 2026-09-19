@@ -187,6 +187,8 @@ type HTTPDependencies struct {
 	Logger *slog.Logger
 	// DatabaseHealth 是健康检查使用的窄数据库探测 Port。
 	DatabaseHealth server.DatabaseHealthPort
+	// FulfillmentObserve 是可选的 P0 履约观察 Port。
+	FulfillmentObserve server.FulfillmentObservePort
 }
 
 // ServerDependencies 将组合层服务投影为 HTTP Server 需要的不可变最小 Port 快照。
@@ -201,6 +203,7 @@ func ServerDependencies(services *composition.Services, base HTTPDependencies, s
 	}
 	return server.Dependencies{
 		Auth: base.Auth, WebDir: base.WebDir, Addr: base.Addr, Logger: base.Logger, DatabaseHealth: base.DatabaseHealth,
+		FulfillmentObserve: base.FulfillmentObserve,
 		Applications: server.NewApplicationPorts(server.ApplicationPortsInput{
 			Orders: ordersTransport{services: ports.Orders}, OrderRefreshJobs: orderRefreshJobsTransport{service: ports.OrderRefreshJobs, lifecycleContext: services.LifecycleContext},
 			ItemSinglePublish: ports.ItemSinglePublish, ItemBatchPreview: ports.ItemBatchPreview,

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,15 +128,40 @@ func classifyAccountAlertEvent(title, body string) string {
 	}
 }
 
+// tokenCaptchaAutoBudget 是本机/远程自动滑块的总墙钟上限，避免主引擎+备用引擎+链接重取叠成长时间卡住。
+// 可用环境变量 CAPTCHA_AUTO_TIMEOUT_SECONDS 覆盖，合法范围为 15～180 秒，默认 60 秒。
+func tokenCaptchaAutoBudget() time.Duration {
+	// raw 是环境变量原始秒数。
+	raw := strings.TrimSpace(os.Getenv("CAPTCHA_AUTO_TIMEOUT_SECONDS"))
+	if raw == "" {
+		return 60 * time.Second
+	}
+	// seconds、err 是解析后的秒数及其错误。
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 15 {
+		return 60 * time.Second
+	}
+	if seconds > 180 {
+		seconds = 180
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 // OnTokenCaptchaVerification 处理 token 刷新触发的闲鱼滑块风控。
 func (a *Adapter) OnTokenCaptchaVerification(ctx context.Context, cookieID, cookieStr, verificationURL, deviceID string) (*mtop.RefreshResult, bool) {
 	// start 用于本次流程后续判断的开始
 	start := time.Now()
+	// budget 是本次自动滑块总时长上限。
+	budget := tokenCaptchaAutoBudget()
+	// captchaCtx、cancel 将远程与本机引擎都限制在同一墙钟预算内。
+	captchaCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	a.logger.Info("开始自动处理 token 滑块", "account", cookieID, "budget", budget.String())
 	// logID 用于本次流程后续判断的logID
 	var logID int64
 	if a.store != nil && a.store.RiskLogs != nil {
 		if // id、err 用于本次流程后续判断的id、err
-		id, err := a.store.RiskLogs.Add(ctx, db.RiskControlLog{
+		id, err := a.store.RiskLogs.Add(captchaCtx, db.RiskControlLog{
 			CookieID:         cookieID,
 			EventType:        "slider_captcha",
 			EventDescription: "触发场景: Token刷新, URL: " + verificationURL,
@@ -186,9 +213,9 @@ func (a *Adapter) OnTokenCaptchaVerification(ctx context.Context, cookieID, cook
 	// err 用于本次流程后续判断的err
 	var err error
 	if // remoteConfig 用于本次流程后续判断的remote配置
-	remoteConfig := a.loadRemoteCaptchaConfig(ctx, cookieID); remoteConfig != nil {
+	remoteConfig := a.loadRemoteCaptchaConfig(captchaCtx, cookieID); remoteConfig != nil {
 		newCookies, remoteHandled, err = solveRemoteCaptcha(
-			ctx, newRemoteCaptchaHTTPClient(), *remoteConfig,
+			captchaCtx, newRemoteCaptchaHTTPClient(), *remoteConfig,
 			cookieID, verificationURL, cookieStr, deviceID, provider,
 		)
 		if remoteHandled {
@@ -199,23 +226,30 @@ func (a *Adapter) OnTokenCaptchaVerification(ctx context.Context, cookieID, cook
 		}
 	}
 	if !remoteHandled {
-		// br、ok 用于本次流程后续判断的br、ok
-		br, ok := a.browser.(browserTokenCaptchaRecoverer)
-		if a.browser == nil || !ok {
-			a.OnAccountEvent(ctx, cookieID, engine.EventSecurityVerification, engine.AlertLevelWarn,
-				"token 风控验证无法自动处理", "远程服务不可用且浏览器自动化未启用，无法自动完成 token 滑块验证。")
-			return nil, false
-		}
-		if // withEngine、ok 用于本次流程后续判断的withEngine、ok
-		withEngine, ok := a.browser.(browserTokenCaptchaEngineRecoverer); ok {
-			newCookies, captchaEngine, err = withEngine.TokenCaptchaRecoverWithEngine(
-				ctx, cookieID, cookieStr, verificationURL, captchaHeadless, provider,
-			)
+		if captchaCtx.Err() != nil {
+			err = fmt.Errorf("自动滑块超过总时长上限 %s: %w", budget, captchaCtx.Err())
 		} else {
-			newCookies, err = br.TokenCaptchaRecover(
-				ctx, cookieID, cookieStr, verificationURL, captchaHeadless, provider,
-			)
+			// br、ok 用于本次流程后续判断的br、ok
+			br, ok := a.browser.(browserTokenCaptchaRecoverer)
+			if a.browser == nil || !ok {
+				a.OnAccountEvent(ctx, cookieID, engine.EventSecurityVerification, engine.AlertLevelWarn,
+					"token 风控验证无法自动处理", "远程服务不可用且浏览器自动化未启用，无法自动完成 token 滑块验证。")
+				return nil, false
+			}
+			if // withEngine、ok 用于本次流程后续判断的withEngine、ok
+			withEngine, ok := a.browser.(browserTokenCaptchaEngineRecoverer); ok {
+				newCookies, captchaEngine, err = withEngine.TokenCaptchaRecoverWithEngine(
+					captchaCtx, cookieID, cookieStr, verificationURL, captchaHeadless, provider,
+				)
+			} else {
+				newCookies, err = br.TokenCaptchaRecover(
+					captchaCtx, cookieID, cookieStr, verificationURL, captchaHeadless, provider,
+				)
+			}
 		}
+	}
+	if err == nil && captchaCtx.Err() != nil && strings.TrimSpace(newCookies) == "" {
+		err = fmt.Errorf("自动滑块超过总时长上限 %s: %w", budget, captchaCtx.Err())
 	}
 	if err != nil {
 		// manualURL 用于本次流程后续判断的manualURL
@@ -308,13 +342,22 @@ func (a *Adapter) OnTokenCaptchaVerification(ctx context.Context, cookieID, cook
 	}, true
 }
 
-// HandleSystemEvent 把系统卡片事件转发到自动化中心，由自动化规则决定是否执行。
+// HandleSystemEvent 先写入履约观察收件箱（P0 只记），再按配置决定是否转发自动化中心。
 func (a *Adapter) HandleSystemEvent(ctx context.Context, task automation.Task) error {
+	// 入口日志只表示收到平台卡片，不代表已经匹配规则或执行动作；统一使用 DEBUG 避免半成品和重复推送污染业务 INFO 日志。
+	a.logger.Debug("收到系统自动化事件", "account", task.AccountID, "trigger", task.TriggerType, "order_id", task.OrderID)
+	if a.channelObserver != nil {
+		if observeErr := a.channelObserver.ObserveSystemEvent(ctx, task); observeErr != nil {
+			return fmt.Errorf("履约观察入库失败: %w", observeErr)
+		}
+		if a.channelObserver.SkipAutomation() {
+			a.logger.Info("P0 观察模式已跳过自动化执行", "account", task.AccountID, "trigger", task.TriggerType, "order_id", task.OrderID)
+			return nil
+		}
+	}
 	if a.automation == nil {
 		return nil
 	}
-	// 入口日志只表示收到平台卡片，不代表已经匹配规则或执行动作；统一使用 DEBUG 避免半成品和重复推送污染业务 INFO 日志。
-	a.logger.Debug("收到系统自动化事件", "account", task.AccountID, "trigger", task.TriggerType, "order_id", task.OrderID)
 	return a.automation.HandleTask(ctx, task)
 }
 

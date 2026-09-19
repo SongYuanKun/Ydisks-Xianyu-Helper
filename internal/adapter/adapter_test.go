@@ -51,14 +51,15 @@ type fakeBrowser struct {
 	loginCookies map[string]string
 	loginCalls   int
 
-	tokenCaptchaResult   string
-	tokenCaptchaErr      error
-	tokenCaptchaCalls    int
-	tokenCaptchaURL      string
-	tokenCaptchaHeadless bool
-	providerURL          string
-	providerTokenOK      bool
-	providerUpdated      string
+	tokenCaptchaResult           string
+	tokenCaptchaErr              error
+	tokenCaptchaCalls            int
+	tokenCaptchaURL              string
+	tokenCaptchaHeadless         bool
+	tokenCaptchaBlockUntilCancel bool
+	providerURL                  string
+	providerTokenOK              bool
+	providerUpdated              string
 }
 
 // fakeSnapshotBrowser 用于本次流程后续判断的fakeSnapshot浏览器
@@ -98,6 +99,10 @@ func (f *fakeBrowser) TokenCaptchaRecover(ctx context.Context, _ string, cookieS
 	f.tokenCaptchaCalls++
 	f.tokenCaptchaURL = verificationURL
 	f.tokenCaptchaHeadless = headless
+	if f.tokenCaptchaBlockUntilCancel {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
 	if provider != nil {
 		f.providerURL, f.providerTokenOK, f.providerUpdated, _ = provider(ctx, cookieStr)
 	}
@@ -247,6 +252,49 @@ func TestOnAccountAlert_ForwardedToNotifier(t *testing.T) {
 	a.OnAccountAlert(context.Background(), "cid", "warn", "闲鱼要求滑块验证", "请完成 captcha")
 	if len(n.events) != 2 || n.events[1].eventType != engine.EventSecurityVerification {
 		t.Fatalf("风控告警应分类为 security_verification: events=%+v alerts=%+v", n.events, n.alerts)
+	}
+}
+
+// TestTokenCaptchaAutoBudgetDefaultsAndClamp 验证自动滑块总时长默认值与上下限。
+func TestTokenCaptchaAutoBudgetDefaultsAndClamp(t *testing.T) {
+	t.Setenv("CAPTCHA_AUTO_TIMEOUT_SECONDS", "")
+	if got := tokenCaptchaAutoBudget(); got != 60*time.Second {
+		t.Fatalf("default budget=%s want 60s", got)
+	}
+	t.Setenv("CAPTCHA_AUTO_TIMEOUT_SECONDS", "10")
+	if got := tokenCaptchaAutoBudget(); got != 60*time.Second {
+		t.Fatalf("too-small budget=%s want fallback 60s", got)
+	}
+	t.Setenv("CAPTCHA_AUTO_TIMEOUT_SECONDS", "30")
+	if got := tokenCaptchaAutoBudget(); got != 30*time.Second {
+		t.Fatalf("budget=%s want 30s", got)
+	}
+	t.Setenv("CAPTCHA_AUTO_TIMEOUT_SECONDS", "999")
+	if got := tokenCaptchaAutoBudget(); got != 180*time.Second {
+		t.Fatalf("budget=%s want clamp 180s", got)
+	}
+}
+
+// TestOnTokenCaptchaVerificationRespectsAutoBudget 验证总时长预算到期后不再无限等待本机滑块。
+func TestOnTokenCaptchaVerificationRespectsAutoBudget(t *testing.T) {
+	t.Setenv("CAPTCHA_AUTO_TIMEOUT_SECONDS", "15")
+	store, cleanup := newAdapterTestStore(t)
+	defer cleanup()
+	fb := &fakeBrowser{tokenCaptchaBlockUntilCancel: true}
+	a := New(store, nil, nil)
+	a.SetBrowser(fb)
+
+	start := time.Now()
+	result, ok := a.OnTokenCaptchaVerification(context.Background(), "cid", "unb=1", "https://verify.example", "device")
+	elapsed := time.Since(start)
+	if ok || result != nil {
+		t.Fatalf("budget timeout should fail recovery: ok=%v result=%v", ok, result)
+	}
+	if elapsed < 14*time.Second || elapsed > 25*time.Second {
+		t.Fatalf("elapsed=%s want roughly 15s budget", elapsed)
+	}
+	if fb.tokenCaptchaCalls != 1 {
+		t.Fatalf("tokenCaptchaCalls=%d want 1", fb.tokenCaptchaCalls)
 	}
 }
 

@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"xianyu-go/internal/adapter"
 	"xianyu-go/internal/application/lifecycle"
@@ -13,6 +16,10 @@ import (
 	"xianyu-go/internal/browser"
 	composition "xianyu-go/internal/composition"
 	"xianyu-go/internal/db"
+	"xianyu-go/internal/fulfillmentcore/channelinbox"
+	"xianyu-go/internal/fulfillmentcore/coredb"
+	"xianyu-go/internal/fulfillmentcore/observepath"
+	"xianyu-go/internal/fulfillmentcore/writegate"
 	"xianyu-go/internal/netguard"
 	"xianyu-go/internal/renewal"
 	"xianyu-go/internal/server"
@@ -28,6 +35,8 @@ type RuntimeOptions struct {
 	WebDir string
 	// Addr 是 HTTP 监听地址。
 	Addr string
+	// DataDir 是应用数据目录；履约核心库放在此目录下的 fulfillment_core.db。
+	DataDir string
 }
 
 // RuntimeInfrastructure 是 cmd 打开后交给组合根的基础设施资源。
@@ -61,8 +70,25 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 	if bundleErr != nil {
 		return Runtime{}, fmt.Errorf("构造账号运行时依赖失败: %w", bundleErr)
 	}
+	// observeBridge 是可选的 P0 履约观察桥；装配失败不得启动进程。
+	observeBridge, observeCloser, observeErr := buildObserveBridge(options.DataDir, infrastructure.Logger)
+	if observeErr != nil {
+		return Runtime{}, observeErr
+	}
+	if observeBridge != nil {
+		runtimeBundle.Adapter.SetChannelObserver(observeBridge)
+	}
 	// lifecycleCoordinator 由 cmd 最终拥有，用于按顺序启动并逆序关闭后台组件。
 	lifecycleCoordinator := lifecycle.NewCoordinator()
+	if observeCloser != nil {
+		if addErr := lifecycleCoordinator.Add(lifecycle.NamedComponent{Name: "fulfillment-core-db", Component: lifecycle.FuncComponent{
+			StartFunc: func(context.Context) error { return nil },
+			CloseFunc: func(context.Context) error { return observeCloser() },
+		}}); addErr != nil {
+			_ = observeCloser()
+			return Runtime{}, fmt.Errorf("登记履约核心库生命周期失败: %w", addErr)
+		}
+	}
 	if browserManager != nil {
 		// addErr 是浏览器组件登记失败原因，失败时运行时不得继续暴露。
 		if addErr := lifecycleCoordinator.Add(lifecycle.NamedComponent{Name: "browser", Component: lifecycle.FuncComponent{StartFunc: browserManager.InitializeContext, CloseFunc: browserManager.CloseContext}}); addErr != nil {
@@ -184,7 +210,7 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 	// serverDependencies、dependenciesErr 分别是投影给 HTTP transport 的依赖快照及其构造错误。
 	serverDependencies, dependenciesErr := ServerDependencies(services, HTTPDependencies{
 		Auth: &auth.Service{Store: infrastructure.Store, Logger: infrastructure.Logger, Secure: options.SecureCookie}, WebDir: options.WebDir, Addr: options.Addr,
-		Logger: infrastructure.Logger, DatabaseHealth: databaseHealth,
+		Logger: infrastructure.Logger, DatabaseHealth: databaseHealth, FulfillmentObserve: observeBridge,
 	}, sessionRecovery)
 	if dependenciesErr != nil {
 		return Runtime{}, dependenciesErr
@@ -202,4 +228,43 @@ func BuildRuntime(options RuntimeOptions, infrastructure RuntimeInfrastructure) 
 		}
 	}
 	return Runtime{HTTPServer: httpServer, Lifecycle: lifecycleCoordinator}, nil
+}
+
+// buildObserveBridge 打开履约核心库并构造 P0 观察桥；DataDir 为空时回落到 ./data。
+func buildObserveBridge(dataDir string, logger *slog.Logger) (*observepath.Bridge, func() error, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = "data"
+	}
+	if mkdirErr := os.MkdirAll(dataDir, 0o700); mkdirErr != nil {
+		return nil, nil, fmt.Errorf("创建履约核心数据目录失败: %w", mkdirErr)
+	}
+	// corePath 与角色骨架共用文件名，便于后续拆进程共用证据。
+	corePath := filepath.Join(dataDir, "fulfillment_core.db")
+	// core、coreErr 是履约核心数据库。
+	core, coreErr := coredb.OpenSQLite(context.Background(), corePath)
+	if coreErr != nil {
+		return nil, nil, fmt.Errorf("打开履约核心库失败: %w", coreErr)
+	}
+	// inboxStore、storeErr 是共享核心库上的收件箱。
+	inboxStore, storeErr := channelinbox.NewSQLStore(core.SQL)
+	if storeErr != nil {
+		_ = core.Close()
+		return nil, nil, storeErr
+	}
+	inbox, inboxErr := channelinbox.NewService(inboxStore)
+	if inboxErr != nil {
+		_ = core.Close()
+		return nil, nil, inboxErr
+	}
+	gate := writegate.New()
+	bridge, bridgeErr := observepath.NewBridge(observepath.Config{
+		Inbox: inbox, Store: inboxStore, Gate: gate,
+		SkipAutomation: observepath.EnvSkipAutomation(), Logger: logger,
+	})
+	if bridgeErr != nil {
+		_ = core.Close()
+		return nil, nil, bridgeErr
+	}
+	logger.Info("履约观察桥已就绪", "core_db", corePath, "skip_automation", bridge.SkipAutomation())
+	return bridge, core.Close, nil
 }

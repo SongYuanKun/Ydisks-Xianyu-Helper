@@ -89,6 +89,8 @@ func (c *credentialCoordinator) refreshTokenWithMinGap(ctx context.Context, _ bo
 		credentialUnlock()
 		credentialLocked = false
 	}
+	// captchaAttempts 统计本轮 Token 刷新内已触发的自动滑块次数；最多 3 次，再失败进入冷却。
+	captchaAttempts := 0
 	for // captchaRetry 用于本次流程后续判断的captcha重试
 	captchaRetry := 0; captchaRetry < 3; captchaRetry++ {
 		// res、err 保存本轮平台 Token 请求结果及其传输或业务失败原因。
@@ -134,6 +136,14 @@ func (c *credentialCoordinator) refreshTokenWithMinGap(ctx context.Context, _ bo
 				credentialUnlock()
 				credentialLocked = false
 			}
+			if captchaAttempts >= 3 {
+				a.markTokenCaptchaFailure()
+				a.setLastTokenStatus(tokenRefreshFailedCaptcha)
+				a.clearCurrentToken()
+				a.clearTokenCache(ctx)
+				return "", "", fmt.Errorf("滑块验证已尝试 %d 次仍未恢复: %w", captchaAttempts, err)
+			}
+			captchaAttempts++
 			if // recovered、ok 用于本次流程后续判断的recovered、ok
 			recovered, ok := a.tryTokenCaptchaRecovery(ctx, cookieStr, deviceID, err); ok {
 				cookieStr = recovered.UpdatedCookies

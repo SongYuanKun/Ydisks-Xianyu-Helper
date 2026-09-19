@@ -19,6 +19,8 @@ services:
       XIANYU_DATA_KEY: ${XIANYU_DATA_KEY:?请设置 XIANYU_DATA_KEY}
       XIANYU_ADMIN_PASSWORD: ${XIANYU_ADMIN_PASSWORD:?请设置管理员密码}
       XIANYU_MODE: monolith
+      # P0：只记不买/不发；系统事件写入履约观察收件箱，不转发自动化中心。
+      XIANYU_P0_OBSERVE_ONLY: ${XIANYU_P0_OBSERVE_ONLY:-1}
     command:
       - /app/xianyu-server
       - -addr

@@ -56,6 +56,8 @@ type serverOptions struct {
 	showVersion           bool
 	// mode 选择 monolith 或履约五角色骨架；空值等同 monolith。
 	mode string
+	// dataDir 由 prepareServerStartup 解析后写回，供组合根放置履约核心库。
+	dataDir string
 }
 
 // defaultDBPath 保存默认 SQLite 数据库的相对路径；桌面运行时会根据 dataDir 重定位。
@@ -275,6 +277,7 @@ func prepareServerStartup(opts *serverOptions) (serverStartupConfig, error) {
 	packagedPlaywrightRuntime := strings.TrimSpace(opts.playwrightRuntimeRoot) != ""
 	applyPlaywrightRuntimeRoot(opts)
 	if dataDir != "" {
+		opts.dataDir = dataDir
 		// err 表示创建受限权限应用数据目录时的文件系统错误。
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return serverStartupConfig{}, fmt.Errorf("创建应用数据目录失败: %w", err)
@@ -464,7 +467,7 @@ func openServerInfrastructure(ctx context.Context, startup serverStartupConfig, 
 func buildServerRuntime(opts serverOptions, infrastructure serverInfrastructure) (serverRuntime, error) {
 	// runtime、buildErr 分别是组合层返回的完整运行时快照及其装配失败原因。
 	runtime, buildErr := compositionruntime.BuildRuntime(compositionruntime.RuntimeOptions{
-		NoBrowser: opts.noBrowser, SecureCookie: opts.secure, WebDir: opts.webDir, Addr: opts.addr,
+		NoBrowser: opts.noBrowser, SecureCookie: opts.secure, WebDir: opts.webDir, Addr: opts.addr, DataDir: opts.dataDir,
 	}, compositionruntime.RuntimeInfrastructure{Store: infrastructure.store, Logger: infrastructure.logger})
 	if buildErr != nil {
 		return serverRuntime{}, buildErr
