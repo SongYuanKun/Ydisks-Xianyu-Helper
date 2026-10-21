@@ -36,16 +36,18 @@ type SoldOrder struct {
 	ItemID  string
 	BuyerID string
 	// CreatedAt 是平台记录的买家下单时间，缺失时保持空值让本地数据库沿用默认时间。
-	CreatedAt      string
-	OrderStatus    string
-	Quantity       string
-	Amount         string
-	ReceiverName   string
-	ReceiverPhone  string
-	ReceiverAddr   string
-	ReceiverCity   string
-	IsBargain      bool
-	PlatformStatus string
+	CreatedAt   string
+	OrderStatus string
+	Quantity    string
+	// QuantityPresent 区分平台明确购买数量与旧列表同步兼容默认1。
+	QuantityPresent bool
+	Amount          string
+	ReceiverName    string
+	ReceiverPhone   string
+	ReceiverAddr    string
+	ReceiverCity    string
+	IsBargain       bool
+	PlatformStatus  string
 }
 
 var _ SoldOrderFetcher = (*ClientImpl)(nil)
@@ -296,6 +298,8 @@ func parseSoldOrder(raw any) (SoldOrder, bool) {
 	createdAt := soldOrderCreatedAt(item, common)
 	// quantity 用于本次流程后续判断的quantity
 	quantity := firstMTopString(price, "buyNum", "quantity")
+	// quantityPresent 拒绝把缺失或零数量的兼容默认值用于真实采购。
+	quantityPresent := quantity != "" && quantity != "0"
 	if quantity == "" || quantity == "0" {
 		quantity = "1"
 	}
@@ -313,19 +317,20 @@ func parseSoldOrder(raw any) (SoldOrder, bool) {
 		}
 	}
 	return SoldOrder{
-		OrderID:        orderID,
-		ItemID:         strings.TrimSpace(mtopString(common["itemId"])),
-		BuyerID:        strings.TrimSpace(mtopString(buyer["buyerId"])),
-		CreatedAt:      createdAt,
-		OrderStatus:    status,
-		Quantity:       quantity,
-		Amount:         amount,
-		ReceiverName:   firstMTopString(buyer, "name", "receiverName"),
-		ReceiverPhone:  firstMTopString(buyer, "phone", "receiverPhone"),
-		ReceiverAddr:   firstMTopString(buyer, "address", "receiverAddress"),
-		ReceiverCity:   firstMTopString(buyer, "city", "receiverCity"),
-		IsBargain:      isBargain,
-		PlatformStatus: rawStatus,
+		OrderID:         orderID,
+		ItemID:          strings.TrimSpace(mtopString(common["itemId"])),
+		BuyerID:         strings.TrimSpace(mtopString(buyer["buyerId"])),
+		CreatedAt:       createdAt,
+		OrderStatus:     status,
+		Quantity:        quantity,
+		QuantityPresent: quantityPresent,
+		Amount:          amount,
+		ReceiverName:    firstMTopString(buyer, "name", "receiverName"),
+		ReceiverPhone:   firstMTopString(buyer, "phone", "receiverPhone"),
+		ReceiverAddr:    firstMTopString(buyer, "address", "receiverAddress"),
+		ReceiverCity:    firstMTopString(buyer, "city", "receiverCity"),
+		IsBargain:       isBargain,
+		PlatformStatus:  rawStatus,
 	}, true
 }
 

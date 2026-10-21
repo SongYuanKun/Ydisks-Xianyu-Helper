@@ -17,6 +17,16 @@ import (
 
 // OrderDetailResult 是订单详情接口中自动发货需要的字段。
 type OrderDetailResult struct {
+	// QuantityPresent 区分平台显式数量与旧调用方兼容默认值。
+	QuantityPresent bool
+	// IdentityConflict 标记响应中存在冲突身份或购买数量；采购核验必须拒绝。
+	IdentityConflict bool
+	// OrderID、ItemID、BuyerID 仅来自独立详情响应，不从请求或本地订单补齐。
+	OrderID string
+	// ItemID 是详情返回的成交商品身份。
+	ItemID string
+	// BuyerID 是详情返回的付款买家身份。
+	BuyerID        string
 	Quantity       string
 	SpecName       string
 	SpecValue      string
@@ -161,9 +171,18 @@ func collectOrderDetailData(node any, result *OrderDetailResult, depth int) {
 	// value 保存当前响应节点的具体 JSON 类型，便于兼容对象、数组和二次编码文本。
 	switch value := node.(type) {
 	case map[string]any:
+		mergeDetailIdentity(value, result)
 		// utArgs 保存平台订单状态的容器；状态只接受第一个非空结果。
-		if utArgs, ok := value["utArgs"].(map[string]any); ok && result.OrderStatus == "" {
-			result.OrderStatus = mtopString(utArgs["orderStatus"])
+		if utArgs, ok := value["utArgs"].(map[string]any); ok {
+			mergeDetailIdentity(utArgs, result)
+			// status 保留旧展示字段，但采购拒绝不同组件间的付款状态冲突。
+			status := mtopString(utArgs["orderStatus"])
+			if status != "" && result.OrderStatus != "" && status != result.OrderStatus {
+				result.IdentityConflict = true
+			}
+			if result.OrderStatus == "" {
+				result.OrderStatus = status
+			}
 		}
 		// itemInfo 保存平台订单商品节点；无论其位于 orderInfoVO 还是其他组件下都尝试解析。
 		if itemInfo, ok := value["itemInfo"]; ok {
@@ -174,10 +193,17 @@ func collectOrderDetailData(node any, result *OrderDetailResult, depth int) {
 			mergeOrderDetailItem(value, result)
 		}
 		// priceInfo 保存订单金额节点；金额只接受第一个非空结果，避免其他展示价格覆盖成交价。
-		if priceInfo, ok := value["priceInfo"].(map[string]any); ok && result.Amount == "" {
+		if priceInfo, ok := value["priceInfo"].(map[string]any); ok {
 			// amount、ok 保存成交金额节点及其类型判断结果。
 			if amount, ok := priceInfo["amount"].(map[string]any); ok {
-				result.Amount = mtopString(amount["value"])
+				// candidate 是此组件明示的付款金额，不得静默覆盖另一组件的不同值。
+				candidate := mtopString(amount["value"])
+				if candidate != "" && result.Amount != "" && candidate != result.Amount {
+					result.IdentityConflict = true
+				}
+				if result.Amount == "" {
+					result.Amount = candidate
+				}
 			}
 		}
 		// key、child 表示当前对象的字段名和子节点；对象形状不固定时继续向下扫描。
@@ -216,12 +242,33 @@ func mergeOrderDetailItem(node any, result *OrderDetailResult) {
 	}
 	// quantity 保存当前商品节点中的购买数量；非空值覆盖默认数量或较早的缺省值。
 	if quantity := mtopString(itemInfo["buyAmount"]); quantity != "" {
+		if result.QuantityPresent && result.Quantity != quantity {
+			result.IdentityConflict = true
+		}
+		result.QuantityPresent = true
 		result.Quantity = quantity
 	}
 	// specName、specValue 保存当前商品节点归一后的完整成交规格。
 	specName, specValue := orderSpecFromItemInfo(itemInfo)
 	if specName != "" && specValue != "" {
 		result.SpecName, result.SpecValue = preferOrderSpecCandidate(result.SpecName, result.SpecValue, specName, specValue)
+	}
+}
+
+// mergeDetailIdentity 累积详情中的显式身份，多个不同值保留冲突而不静默覆盖。
+func mergeDetailIdentity(node map[string]any, result *OrderDetailResult) {
+	// fields 将平台身份字段映射到对应核验结果；tid 兼容详情订单主键。
+	fields := map[string]*string{"orderId": &result.OrderID, "tid": &result.OrderID, "itemId": &result.ItemID, "buyerId": &result.BuyerID}
+	for /* key、target 表示当前详情身份字段及其存储位置。 */ key, target := range fields {
+		// value 保存平台明确返回的身份，空值不作为证据。
+		value := strings.TrimSpace(mtopString(node[key]))
+		if value == "" {
+			continue
+		}
+		if *target != "" && *target != value {
+			result.IdentityConflict = true
+		}
+		*target = value
 	}
 }
 
